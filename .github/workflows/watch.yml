@@ -1,0 +1,41 @@
+name: botkeep-slot-watcher
+
+# Botkeep 空位监视：btpp05 账号的免费槽位。共享主机满员时建号为 503，
+# 本工作流定时探 capabilities.provisioning，放开就把 btpp05-node1 建出来并启动。
+#
+# 唯一的定时器是 cron-job.org 外部腿（本账号 GA 原生 schedule 不 fire），
+# 所以这里故意不写 on: schedule，避免停腿后还有第二条腿在跑。
+on:
+  workflow_dispatch:
+    inputs:
+      source:
+        description: 'cron 腿填 cron（无事静默）；手动触发留空（推一条结果）'
+        required: false
+        default: 'manual'
+
+concurrency:
+  group: botkeep-slot-watcher
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 探容量 + 必要时建实例
+        env:
+          BK_EMAIL: ${{ secrets.BK_EMAIL }}
+          BK_PW: ${{ secrets.BK_PW }}
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+          INPUT_SOURCE: ${{ github.event.inputs.source }}
+        run: python3 watch.py
+
+      - name: run 摘要
+        if: always()
+        run: echo "- $(date -u '+%F %T UTC') botkeep slot watcher done" >> "$GITHUB_STEP_SUMMARY"
