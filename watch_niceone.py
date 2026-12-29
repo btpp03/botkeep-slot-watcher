@@ -28,6 +28,7 @@ from datetime import datetime, timedelta, timezone
 BASE = "https://api.botkeep.cloud"
 REPO_URL = "https://github.com/btpp03/botkeep-slot-watcher"
 BOT_NAME = os.environ.get("BK_BOT_NAME", "niceone-node1").strip() or "niceone-node1"
+BOT_NAMES = [n.strip() for n in os.environ.get("BK_BOT_NAMES", "niceone-node1,niceone-node2,niceone-node3").split(",") if n.strip()]
 EMAIL = os.environ.get("BK_EMAIL", "").strip()
 PW = os.environ.get("BK_PW", "").strip()
 SOURCE = (os.environ.get("INPUT_SOURCE", "manual") or "manual").strip()
@@ -138,9 +139,9 @@ def capabilities():
     return (st, jload(b)) if st == 200 else (st, None)
 
 
-def make_bot():
+def make_bot(name=None):
     body = {
-        "name": BOT_NAME, "platform": "general", "runtime": "python", "runtimeVersion": "3.13",
+        "name": name or BOT_NAME, "platform": "general", "runtime": "python", "runtimeVersion": "3.13",
         "sourceType": "blank", "repository": "", "archiveName": "", "branch": "main",
         "startCommand": "python main.py", "tokenProvided": False,
         "resources": {"memoryLimitMb": 512, "cpuLimitPercent": 25, "storageLimitMb": 341},
@@ -151,9 +152,9 @@ def make_bot():
     return req("/api/v1/panel/bots", "POST", body, idem=str(uuid.uuid4()))
 
 
-def find_bot(d):
+def find_bot(d, name=None):
     for b in (d or {}).get("bots", []):
-        if b.get("name") == BOT_NAME:
+        if b.get("name") == (name or BOT_NAME):
             return b
     return None
 
@@ -183,88 +184,88 @@ def main():
     bots = d.get("bots") or []
     log("slots", slots, "| bots", [x.get("name") for x in bots])
 
-    if find_bot(d):
-        log("bot already exists -> nothing to do")
+    existing = [n for n in BOT_NAMES if find_bot(d, n)]
+    todo = [n for n in BOT_NAMES if n not in existing]
+    log("bots now", [x.get("name") for x in bots], "| todo", todo)
+    if not todo:
+        log("all bots exist -> nothing to do")
         if SOURCE != "cron":
-            tg("ℹ️ Botkeep | %s 已存在，无需动作 | 来源:%s | %s" % (BOT_NAME, SOURCE, REPO_URL))
+            tg("ℹ️ Botkeep | %s 全部已存在，无需动作 | 来源:%s | %s" % (BOT_NAMES[0], SOURCE, REPO_URL))
         return 0
 
-    if slots is not None and len(bots) >= slots:
-        fail("槽位已满 (%d/%d) 但目标实例不存在" % (len(bots), slots))
+    if slots is not None and len(bots) + len(todo) > slots:
+        todo = todo[:max(0, slots - len(bots))]
+        log("slot cap -> todo trimmed", todo)
 
     st, caps = capabilities()
     if caps is None:
         fail("capabilities 读取失败 HTTP %s" % st)
-
     if not caps.get("provisioning"):
         msg = (caps.get("creationMessage") or "no capacity").strip()
         log("no capacity:", msg)
         if SOURCE != "cron":
-            tg("⏳ Botkeep | 容量仍满，继续等 | %s | 来源:%s | %s" % (msg[:120], SOURCE, REPO_URL))
+            tg("⏳ Botkeep niceone | 容量仍满，继续等 | %s | 来源:%s | %s" % (msg[:120], SOURCE, REPO_URL))
         return 0
 
-    log("provisioning OPEN -> creating", BOT_NAME)
-    created = False
-    last = ""
-    for attempt in range(3):
-        st, out = make_bot()
-        last = "%s %s" % (st, (out or "")[:160])
-        log("create attempt", attempt, "->", last)
-        if st in (200, 201, 202):
-            created = True
-            break
-        if "capacity" in (out or "").lower():
-            log("capacity gone mid-flight; stop")
-            break
-        time.sleep(5)
-
-    if not created:
-        log("create not accepted:", last)
-        if SOURCE != "cron":
-            tg("⏳ Botkeep | 探测到容量但建号未成功 | %s | 来源:%s | %s"
-               % (last[:140], SOURCE, REPO_URL))
-        return 0
-
-    # 等实例落到 dashboard 上
-    bot = None
-    for i in range(20):
-        time.sleep(6)
-        st, d2 = dashboard()
-        bot = find_bot(d2 or {})
-        if bot:
-            log("bot appeared:", bot.get("id"), bot.get("status"))
-            break
-    if not bot:
-        tg("⚠️ Botkeep | 建号接口已接受，但 dashboard 未见实例 | 来源:%s | %s"
-           % (SOURCE, REPO_URL))
-        return 0
-
-    bid = bot.get("id") or ""
-    st, out = req("/api/v1/panel/bots/%s/actions" % bid, "POST", {"action": "start"})
-    log("start ->", st, (out or "")[:120])
-
-    for i in range(15):
-        time.sleep(8)
-        st, d3 = dashboard()
-        cur = find_bot(d3 or {})
-        if cur and cur.get("status") == "running":
-            bot = cur
+    created_any = []
+    for name in todo:
+        log("provisioning OPEN -> creating", name)
+        created = False
+        last = ""
+        for attempt in range(3):
+            st, out = make_bot(name)
+            last = "%s %s" % (st, (out or "")[:160])
+            log("create attempt", name, attempt, "->", last)
+            if st in (200, 201, 202):
+                created = True
+                break
+            if "capacity" in (out or "").lower():
+                break
+            time.sleep(5)
+        if not created:
+            log("create not accepted:", name, last)
+            if SOURCE != "cron":
+                tg("⏳ Botkeep niceone | 探测到容量但建号未成功 | %s | %s | 来源:%s | %s" % (name, last[:120], SOURCE, REPO_URL))
             break
 
-    dom = ((bot.get("managedDomain") or {}).get("hostname")) or ""
-    net = ((bot.get("network") or {}).get("allocations") or [{}])
-    ep = ""
-    try:
-        st, raw = req("/api/v1/panel/bots/%s/network" % bid)
-        allocs = (jload(raw) or {}).get("allocations") or []
-        if allocs:
-            ep = "%s:%s" % (allocs[0].get("host"), allocs[0].get("port"))
-    except Exception:
-        pass
+        bot = None
+        for i in range(20):
+            time.sleep(6)
+            st, d2 = dashboard()
+            bot = find_bot(d2 or {}, name)
+            if bot:
+                log("bot appeared:", name, bot.get("id"), bot.get("status"))
+                break
+        if not bot:
+            tg("⚠️ Botkeep niceone | 建号接口已接受但 dashboard 未见实例 | %s | 来源:%s | %s" % (name, SOURCE, REPO_URL))
+            break
 
-    log("created", bid, bot.get("status"), ep, dom)
-    tg("✅ Botkeep 空位抢到 | %s 已建 (%s) | 端点 %s | 域名 %s | 来源:%s | %s"
-       % (BOT_NAME, bot.get("status"), ep or "-", dom or "-", SOURCE, REPO_URL))
+        bid = bot.get("id") or ""
+        st, out = req("/api/v1/panel/bots/%s/actions" % bid, "POST", {"action": "start"})
+        log("start", name, "->", st, (out or "")[:120])
+
+        for i in range(15):
+            time.sleep(8)
+            st, d3 = dashboard()
+            cur = find_bot(d3 or {}, name)
+            if cur and cur.get("status") == "running":
+                bot = cur
+                break
+
+        dom = ((bot.get("managedDomain") or {}).get("hostname")) or ""
+        ep = ""
+        try:
+            st, raw = req("/api/v1/panel/bots/%s/network" % bid)
+            allocs = (jload(raw) or {}).get("allocations") or []
+            if allocs:
+                ep = "%s:%s" % (allocs[0].get("host"), allocs[0].get("port"))
+        except Exception:
+            pass
+        created_any.append((name, bot.get("status"), ep, dom))
+        log("created", name, bid, bot.get("status"), ep, dom)
+        tg("✅ Botkeep niceone | %s 已建 (%s) | 端点 %s | 域名 %s | 来源:%s | %s"
+           % (name, bot.get("status"), ep or "-", dom or "-", SOURCE, REPO_URL))
+
     return 0
 
 
