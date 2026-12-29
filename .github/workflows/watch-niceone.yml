@@ -1,0 +1,38 @@
+name: botkeep-watch-niceone
+
+# niceone@btpp04.hidns.vip —— ChristmasFree 套餐（3 槽 / 1.5GB / 100% / 1GB，到 2027-03-29）
+# 容量满时建号 503，本工作流探 capabilities.provisioning，放开就建 niceone-node1
+# （python 3.13 + main.py 自动拉 nezha-agent v2.12.3 并连 nezhav2）。
+on:
+  workflow_dispatch:
+    inputs:
+      source:
+        description: 'cron 腿填 cron（无事静默）；手动触发留空'
+        required: false
+        default: 'manual'
+  schedule:
+    - cron: "*/10 * * * *"
+
+concurrency:
+  group: botkeep-watch-niceone
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 探容量 + 必要时建实例
+        env:
+          BK_EMAIL: ${{ secrets.BK_EMAIL_N }}
+          BK_PW: ${{ secrets.BK_PW_N }}
+          BK_BOT_NAME: niceone-node1
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+          INPUT_SOURCE: ${{ github.event.inputs.source || 'cron' }}
+        run: python3 watch_niceone.py
